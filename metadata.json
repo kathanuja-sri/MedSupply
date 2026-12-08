@@ -1,0 +1,6 @@
+{
+  "name": "Project MedSupply",
+  "description": "AI-powered medicine supply intelligence platform for predicting stockouts, tracking batch expiration, and automating redistribution across healthcare facilities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
