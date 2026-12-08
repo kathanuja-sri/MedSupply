@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Search, Plus, Activity, ChevronDown, ChevronRight } from 'lucide-react';
-import type { DashboardSnapshot, FacilityMedicineCell } from '../types';
+import type { DashboardSnapshot, Facility, FacilityMedicineCell, InventoryBatch } from '../types';
 
 interface InventoryViewProps {
   snapshot: DashboardSnapshot;
@@ -25,26 +25,59 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [expandedMedId, setExpandedMedId] = useState<string | null>(snapshot.medicines[0]?.id ?? null);
 
+  const { facilityMap, cellMap, cellsByMedicine, batchesByMedicine } = useMemo(() => {
+    const fMap = new Map<string, Facility>();
+    for (const fac of snapshot.facilities) {
+      fMap.set(fac.id, fac);
+    }
+
+    const cMap = new Map<string, FacilityMedicineCell>();
+    const cByMed = new Map<string, FacilityMedicineCell[]>();
+    for (const cell of snapshot.matrixCells) {
+      cMap.set(`${cell.facilityId}::${cell.medicineId}`, cell);
+      if (!selectedFacilityId || cell.facilityId === selectedFacilityId) {
+        const list = cByMed.get(cell.medicineId) ?? [];
+        list.push(cell);
+        cByMed.set(cell.medicineId, list);
+      }
+    }
+
+    const bByMed = new Map<string, InventoryBatch[]>();
+    for (const batch of snapshot.batches) {
+      if (!selectedFacilityId || batch.facilityId === selectedFacilityId) {
+        const list = bByMed.get(batch.medicineId) ?? [];
+        list.push(batch);
+        bByMed.set(batch.medicineId, list);
+      }
+    }
+
+    return {
+      facilityMap: fMap,
+      cellMap: cMap,
+      cellsByMedicine: cByMed,
+      batchesByMedicine: bByMed,
+    };
+  }, [snapshot.facilities, snapshot.matrixCells, snapshot.batches, selectedFacilityId]);
+
   const filteredMedicines = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return snapshot.medicines.filter((med) => {
       const matchesSearch =
-        !search.trim() ||
-        med.name.toLowerCase().includes(search.toLowerCase()) ||
-        med.genericName.toLowerCase().includes(search.toLowerCase()) ||
-        med.category.toLowerCase().includes(search.toLowerCase());
+        !q ||
+        med.name.toLowerCase().includes(q) ||
+        med.genericName.toLowerCase().includes(q) ||
+        med.category.toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
       if (filterMode === 'all') return true;
 
-      const medCells = snapshot.matrixCells.filter(
-        (c) => c.medicineId === med.id && (!selectedFacilityId || c.facilityId === selectedFacilityId)
-      );
+      const medCells = cellsByMedicine.get(med.id) ?? [];
       if (filterMode === 'critical') return medCells.some((c) => c.daysUntilStockout <= 7);
       if (filterMode === 'expiring') return medCells.some((c) => c.expiringBeforeUseUnits >= 5 || c.earliestExpiryDays <= 30);
       if (filterMode === 'surplus') return medCells.some((c) => c.riskLevel === 'surplus');
       return true;
     });
-  }, [snapshot, search, filterMode, selectedFacilityId]);
+  }, [snapshot.medicines, search, filterMode, cellsByMedicine]);
 
   const renderCellStatus = (cell: FacilityMedicineCell) => {
     if (cell.daysUntilStockout <= 7) {
@@ -187,9 +220,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                   <div className="space-y-2">
                     {visibleFacilities.map((fac) => {
-                      const cell = snapshot.matrixCells.find(
-                        (c) => c.facilityId === fac.id && c.medicineId === med.id
-                      );
+                      const cell = cellMap.get(`${fac.id}::${med.id}`);
                       if (!cell) return null;
                       return (
                         <div
@@ -249,9 +280,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <tbody className="divide-y divide-slate-200 text-sm">
                   {filteredMedicines.map((med) => {
                     const isExpanded = expandedMedId === med.id;
-                    const medBatches = snapshot.batches.filter(
-                      (b) => b.medicineId === med.id && (!selectedFacilityId || b.facilityId === selectedFacilityId)
-                    );
+                    const medBatches = batchesByMedicine.get(med.id) ?? [];
 
                     return (
                       <React.Fragment key={med.id}>
@@ -279,9 +308,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           </td>
 
                           {visibleFacilities.map((fac) => {
-                            const cell = snapshot.matrixCells.find(
-                              (c) => c.facilityId === fac.id && c.medicineId === med.id
-                            );
+                            const cell = cellMap.get(`${fac.id}::${med.id}`);
                             if (!cell) return <td key={fac.id} className="py-3.5 px-4 text-slate-400">—</td>;
 
                             return (
@@ -347,7 +374,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                       {medBatches.map((batch) => {
-                                        const fac = snapshot.facilities.find((f) => f.id === batch.facilityId);
+                                        const fac = facilityMap.get(batch.facilityId);
                                         return (
                                           <tr key={batch.id}>
                                             <td className="py-2 px-3 font-mono font-medium text-slate-900">{batch.lotCode}</td>

@@ -27,6 +27,7 @@ const {
   logAuditEvent,
   loginWithPassword,
   registerViewerUser,
+  securityHeaders,
   setupFirstAdmin,
   updateUserRole,
 } = await import('../server/security.ts');
@@ -186,4 +187,27 @@ describe('MedSupply Core Forecasting, Security & Persistence', () => {
 
     assert.deepEqual(statuses, [200, 200, 200, 429]);
   });
+
+  it('applies full security response headers without blocking iframe preview', () => {
+    const headers: Record<string, string> = {};
+    let nextCalled = false;
+    const fakeRes = {
+      setHeader(name: string, value: string) {
+        headers[name] = value;
+      },
+    } as never;
+
+    securityHeaders({} as never, fakeRes, () => {
+      nextCalled = true;
+    });
+
+    assert.equal(nextCalled, true);
+    assert.equal(headers['X-Content-Type-Options'], 'nosniff');
+    assert.equal(headers['Referrer-Policy'], 'no-referrer');
+    assert.equal(headers['X-DNS-Prefetch-Control'], 'off');
+    assert.equal(headers['X-Permitted-Cross-Domain-Policies'], 'none');
+    assert.equal(headers['Cross-Origin-Resource-Policy'], 'same-origin');
+    assert.equal(headers['X-Frame-Options'], undefined);
+  });
 });
+

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { execFileSync } from 'child_process';
+import { spawn } from 'child_process';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -39,8 +39,31 @@ import {
 
 const PORT = 3000;
 
+function runZipScript(rootDir: string, zipPath: string): Promise<void> {
+  const scriptPath = path.resolve(rootDir, 'server', 'package_zip.py');
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', [scriptPath, rootDir, zipPath], {
+      cwd: rootDir,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(stderr.trim() || `Zip packaging exited with code ${code}`));
+      }
+    });
+  });
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(securityHeaders);
   app.use(express.json({ limit: '1mb' }));
 
@@ -83,8 +106,15 @@ async function startServer() {
   app.post('/api/auth/setup-admin', authRateLimiter, (req, res) => {
     try {
       const { name, email, password, passcode } = req.body ?? {};
-      if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
-        res.status(400).json({ error: 'Name, email, and password are required.' });
+      if (
+        typeof name !== 'string' ||
+        typeof email !== 'string' ||
+        typeof password !== 'string' ||
+        name.trim().length > 100 ||
+        email.trim().length > 160 ||
+        password.length > 128
+      ) {
+        res.status(400).json({ error: 'Valid name, email, and password (8-128 chars) are required.' });
         return;
       }
       const result = setupFirstAdmin({
@@ -111,8 +141,15 @@ async function startServer() {
   app.post('/api/auth/register', authRateLimiter, (req, res) => {
     try {
       const { name, email, password } = req.body ?? {};
-      if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
-        res.status(400).json({ error: 'Name, email, and password are required.' });
+      if (
+        typeof name !== 'string' ||
+        typeof email !== 'string' ||
+        typeof password !== 'string' ||
+        name.trim().length > 100 ||
+        email.trim().length > 160 ||
+        password.length > 128
+      ) {
+        res.status(400).json({ error: 'Valid name, email, and password (8-128 chars) are required.' });
         return;
       }
       const result = registerViewerUser({ name, email, password });
@@ -252,21 +289,31 @@ async function startServer() {
       if (
         typeof name !== 'string' ||
         !name.trim() ||
+        name.trim().length > 120 ||
         typeof code !== 'string' ||
         !code.trim() ||
+        code.trim().length > 24 ||
         typeof region !== 'string' ||
-        !region.trim()
+        !region.trim() ||
+        region.trim().length > 80
       ) {
-        res.status(400).json({ error: 'Please provide a hospital name, short code, and region.' });
+        res.status(400).json({ error: 'Please provide a valid hospital name, short code, and region.' });
         return;
       }
+      const safeTransitDays =
+        typeof defaultTransitDays === 'number' && Number.isFinite(defaultTransitDays) && defaultTransitDays >= 1
+          ? Math.min(30, Math.floor(defaultTransitDays))
+          : 1;
       const snapshot = addFacility({
         name,
         code,
-        facilityType: typeof facilityType === 'string' && facilityType.trim() ? facilityType : 'Hospital Pharmacy',
+        facilityType:
+          typeof facilityType === 'string' && facilityType.trim()
+            ? facilityType.trim().slice(0, 80)
+            : 'Hospital Pharmacy',
         region,
         coldChainCertified: Boolean(coldChainCertified),
-        defaultTransitDays: typeof defaultTransitDays === 'number' && defaultTransitDays >= 1 ? defaultTransitDays : 1,
+        defaultTransitDays: safeTransitDays,
       });
       logAuditEvent({
         user: req.user,
@@ -287,17 +334,26 @@ async function startServer() {
       const { facilityId, medicineId, lotCode, quantity, dailyConsumptionRate, expiresInDays } = req.body ?? {};
       if (
         typeof facilityId !== 'string' ||
+        !facilityId.trim() ||
         typeof medicineId !== 'string' ||
+        !medicineId.trim() ||
         typeof lotCode !== 'string' ||
         !lotCode.trim() ||
+        lotCode.trim().length > 64 ||
         typeof quantity !== 'number' ||
+        !Number.isFinite(quantity) ||
         quantity <= 0 ||
+        quantity > 1_000_000 ||
         typeof dailyConsumptionRate !== 'number' ||
+        !Number.isFinite(dailyConsumptionRate) ||
         dailyConsumptionRate <= 0 ||
+        dailyConsumptionRate > 100_000 ||
         typeof expiresInDays !== 'number' ||
-        expiresInDays < 1
+        !Number.isFinite(expiresInDays) ||
+        expiresInDays < 1 ||
+        expiresInDays > 3650
       ) {
-        res.status(400).json({ error: 'Invalid batch fields. Quantity, daily burn rate, and expiry days must be positive.' });
+        res.status(400).json({ error: 'Invalid batch fields. Quantity, daily burn rate, and expiry days must be valid positive numbers.' });
         return;
       }
       const snapshot = addInventoryBatch({
@@ -327,11 +383,15 @@ async function startServer() {
       const { facilityId, medicineId, unitsUsed } = req.body ?? {};
       if (
         typeof facilityId !== 'string' ||
+        !facilityId.trim() ||
         typeof medicineId !== 'string' ||
+        !medicineId.trim() ||
         typeof unitsUsed !== 'number' ||
-        unitsUsed <= 0
+        !Number.isFinite(unitsUsed) ||
+        unitsUsed <= 0 ||
+        unitsUsed > 1_000_000
       ) {
-        res.status(400).json({ error: 'Invalid usage entry. Units used must be greater than zero.' });
+        res.status(400).json({ error: 'Invalid usage entry. Units used must be a valid positive number.' });
         return;
       }
       const snapshot = recordDailyUsage({ facilityId, medicineId, unitsUsed });
@@ -376,9 +436,13 @@ async function startServer() {
       const { facilityId, medicineId, quantity } = req.body ?? {};
       if (
         typeof facilityId !== 'string' ||
+        !facilityId.trim() ||
         typeof medicineId !== 'string' ||
+        !medicineId.trim() ||
         typeof quantity !== 'number' ||
-        quantity <= 0
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        quantity > 1_000_000
       ) {
         res.status(400).json({ error: 'Invalid purchase order payload.' });
         return;
@@ -483,8 +547,8 @@ async function startServer() {
   app.post('/api/ai/ask', requireAuth, aiRateLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { question } = req.body ?? {};
-      if (typeof question !== 'string' || !question.trim()) {
-        res.status(400).json({ error: 'Please enter a question for Supply Intelligence.' });
+      if (typeof question !== 'string' || !question.trim() || question.trim().length > 500) {
+        res.status(400).json({ error: 'Please enter a question (1-500 characters) for Supply Intelligence.' });
         return;
       }
       const snapshot = getDashboardSnapshot();
@@ -503,27 +567,11 @@ async function startServer() {
     }
   });
 
-  app.get('/api/download-zip', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res) => {
+  app.get('/api/download-zip', requireAuth, requireRole('admin'), async (req: AuthenticatedRequest, res) => {
     try {
       const rootDir = process.cwd();
       const zipPath = path.join(os.tmpdir(), 'project-medsupply.zip');
-      const pyScript = `
-import os, zipfile
-root = os.getcwd()
-out = ${JSON.stringify(zipPath)}
-skip_dirs = {'node_modules', 'dist', '.git', '.aistudio', '__pycache__'}
-skip_files = {'.env', 'medsupply.db'}
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
-        for fname in filenames:
-            if fname in skip_files or fname.endswith('.db') or fname.endswith('.zip'):
-                continue
-            full = os.path.join(dirpath, fname)
-            rel = os.path.relpath(full, root)
-            zf.write(full, os.path.join('project-medsupply', rel))
-`;
-      execFileSync('python3', ['-c', pyScript], { cwd: rootDir });
+      await runZipScript(rootDir, zipPath);
       logAuditEvent({
         user: req.user,
         action: 'export_source_zip',

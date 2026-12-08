@@ -96,10 +96,57 @@ function summarizeSnapshotForPrompt(snapshot: DashboardSnapshot): string {
   ].join('\n');
 }
 
+const AI_CACHE_TTL_MS = 45_000;
+const AI_CACHE_MAX_ENTRIES = 50;
+
+interface CachedEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const aiResponseCache = new Map<string, CachedEntry<AiDecisionExplanation | { answer: string }>>();
+
+function buildSnapshotFingerprint(snapshot: DashboardSnapshot): string {
+  return [
+    snapshot.currentSimDay,
+    snapshot.kpis.totalUnitsNetwork,
+    snapshot.kpis.atRiskStockoutCount,
+    snapshot.kpis.expiringSoonCount,
+    snapshot.kpis.suggestedTransfersCount,
+    snapshot.batches.length,
+    snapshot.transfers.length,
+    snapshot.purchaseOrders.length,
+  ].join(':');
+}
+
+function getCachedAi<T extends AiDecisionExplanation | { answer: string }>(key: string): T | null {
+  const entry = aiResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    aiResponseCache.delete(key);
+    return null;
+  }
+  return entry.value as T;
+}
+
+function setCachedAi(key: string, value: AiDecisionExplanation | { answer: string }): void {
+  if (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = aiResponseCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      aiResponseCache.delete(oldestKey);
+    }
+  }
+  aiResponseCache.set(key, { value, expiresAt: Date.now() + AI_CACHE_TTL_MS });
+}
+
 export async function explainSupplyDecision(
   snapshot: DashboardSnapshot,
   focus: { medicineId?: string; facilityId?: string; transferId?: string; question?: string }
 ): Promise<AiDecisionExplanation> {
+  const cacheKey = `explain:${buildSnapshotFingerprint(snapshot)}:${focus.medicineId ?? ''}:${focus.facilityId ?? ''}:${focus.transferId ?? ''}:${(focus.question ?? '').trim().toLowerCase()}`;
+  const cached = getCachedAi<AiDecisionExplanation>(cacheKey);
+  if (cached) return cached;
+
   const ai = getClient();
   const context = summarizeSnapshotForPrompt(snapshot);
 
@@ -122,6 +169,7 @@ export async function explainSupplyDecision(
     config: {
       systemInstruction:
         'You are a clear, helpful hospital pharmacy advisor for Project MedSupply. Use simple, everyday English—avoid jargon. Ground every hospital name, unit count, and day number strictly in the provided live data.',
+      maxOutputTokens: 512,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -162,13 +210,20 @@ export async function explainSupplyDecision(
   if (!rawText) {
     throw new Error('AI returned an empty response. Please try again.');
   }
-  return JSON.parse(rawText) as AiDecisionExplanation;
+  const parsed = JSON.parse(rawText) as AiDecisionExplanation;
+  setCachedAi(cacheKey, parsed);
+  return parsed;
 }
 
 export async function askSupplyIntelligence(
   snapshot: DashboardSnapshot,
   question: string
 ): Promise<{ answer: string }> {
+  const normalizedQ = question.trim().toLowerCase();
+  const cacheKey = `ask:${buildSnapshotFingerprint(snapshot)}:${normalizedQ}`;
+  const cached = getCachedAi<{ answer: string }>(cacheKey);
+  if (cached) return cached;
+
   const ai = getClient();
   const context = summarizeSnapshotForPrompt(snapshot);
 
@@ -178,6 +233,7 @@ export async function askSupplyIntelligence(
     config: {
       systemInstruction:
         'You are the Project MedSupply assistant. Answer in simple, easy-to-understand English using exact hospital names, unit counts, expiry days, and transfer times from the live data. Keep your reply concise (2-4 short sentences).',
+      maxOutputTokens: 512,
     },
   }));
 
@@ -185,5 +241,7 @@ export async function askSupplyIntelligence(
   if (!answer) {
     throw new Error('AI returned an empty answer. Please try again.');
   }
-  return { answer };
+  const result = { answer };
+  setCachedAi(cacheKey, result);
+  return result;
 }

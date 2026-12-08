@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Download, Shield } from 'lucide-react';
 import type { DashboardSnapshot } from '../types';
 
@@ -41,12 +41,21 @@ export const ReportsView: React.FC<{ snapshot: DashboardSnapshot }> = ({ snapsho
     URL.revokeObjectURL(url);
   };
 
-  const rescuedValueEstimate = snapshot.transfers
-    .filter((t) => t.status === 'completed')
-    .reduce((sum, trf) => {
-      const med = snapshot.medicines.find((m) => m.id === trf.medicineId);
-      return sum + trf.quantity * (med?.unitCost ?? 0);
-    }, 0);
+  const { rescuedValueEstimate, completedTransfersCount } = useMemo(() => {
+    const costByMedicine = new Map<string, number>();
+    for (const med of snapshot.medicines) {
+      costByMedicine.set(med.id, med.unitCost);
+    }
+    let valueSum = 0;
+    let completedCount = 0;
+    for (const trf of snapshot.transfers) {
+      if (trf.status === 'completed') {
+        completedCount += 1;
+        valueSum += trf.quantity * (costByMedicine.get(trf.medicineId) ?? 0);
+      }
+    }
+    return { rescuedValueEstimate: valueSum, completedTransfersCount: completedCount };
+  }, [snapshot.medicines, snapshot.transfers]);
 
   return (
     <div className="space-y-5">
@@ -83,7 +92,7 @@ export const ReportsView: React.FC<{ snapshot: DashboardSnapshot }> = ({ snapsho
         <div className="bg-gradient-to-br from-sky-50 to-white border border-sky-200 rounded-xl p-5">
           <p className="text-xs text-slate-600">Completed Transfers</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-            {snapshot.transfers.filter((t) => t.status === 'completed').length}
+            {completedTransfersCount}
           </p>
         </div>
         <div className="bg-gradient-to-br from-rose-50 to-white border border-rose-200 rounded-xl p-5">
